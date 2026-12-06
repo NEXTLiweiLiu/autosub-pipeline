@@ -18,7 +18,8 @@ def make_cfg(tmp_path, monkeypatch):
             "share_dir": str(tmp_path / "share"),
             "settle_seconds": 0,
             "poll_interval": 0.05,
-            "translator": {"api_key_env": "TEST_API_KEY", "batch_size": 3, "max_retries": 2},
+            "translator": {"api_key_env": "TEST_API_KEY", "batch_size": 3, "max_retries": 2, "concurrency": 1},
+            "whisper": {"batch_size": 0},
             "server": {"token_env": "TEST_TOKEN", "port": 0, "host": "127.0.0.1"},
         }
         for key, value in overrides.items():

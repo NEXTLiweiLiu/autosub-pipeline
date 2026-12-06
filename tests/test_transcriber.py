@@ -155,3 +155,67 @@ def test_setup_cuda_dlls_adds_dirs(tmp_path, monkeypatch):
     tr.setup_cuda_dlls()
     assert added == [str(d)]
     assert tr.os.environ["PATH"].split(tr.os.pathsep)[0] == str(d)
+
+
+class FakePipeline:
+    def __init__(self, model, fail=False):
+        self.model = model
+        self.fail = fail
+        self.calls = []
+
+    def transcribe(self, path, batch_size, **kwargs):
+        self.calls.append((batch_size, kwargs))
+        if self.fail:
+            raise RuntimeError("CUDA failed with error out of memory")
+        return self.model.transcribe(path, **kwargs)
+
+
+def make_batched(fail=False):
+    made = []
+
+    def factory(model):
+        made.append(FakePipeline(model, fail))
+        return made[-1]
+
+    return factory, made
+
+
+def test_batched_on_gpu(make_cfg):
+    cfg = make_cfg(whisper={"batch_size": 8})
+    bfactory, made = make_batched()
+    t = Transcriber(cfg.whisper, cfg.segment, model_factory=Factory(), batched_factory=bfactory)
+    result = t.transcribe("v.mp4")
+    assert len(made) == 1 and made[0].calls[0][0] == 8
+    assert made[0].calls[0][1]["word_timestamps"] is True and made[0].calls[0][1]["vad_filter"] is True
+    assert [c.text for c in result.cues] == ["Hello there.", "Bye now.", "No words"]
+    t.transcribe("w.mp4")
+    assert len(made) == 1  # pipeline reused for the same model
+
+
+def test_batched_disabled_on_cpu_or_without_vad(make_cfg):
+    bfactory, made = make_batched()
+    cfg = make_cfg(whisper={"batch_size": 8, "device": "cpu"})
+    Transcriber(cfg.whisper, cfg.segment, model_factory=Factory(), batched_factory=bfactory).transcribe("v.mp4")
+    cfg = make_cfg(whisper={"batch_size": 8, "vad": False})
+    Transcriber(cfg.whisper, cfg.segment, model_factory=Factory(), batched_factory=bfactory).transcribe("v.mp4")
+    assert made == []
+
+
+def test_batched_oom_retries_unbatched_on_gpu(make_cfg):
+    cfg = make_cfg(whisper={"batch_size": 16})
+    factory = Factory()
+    bfactory, made = make_batched(fail=True)
+    t = Transcriber(cfg.whisper, cfg.segment, model_factory=factory, batched_factory=bfactory)
+    result = t.transcribe("v.mp4")
+    assert result.device == "cuda"  # stayed on the GPU
+    assert [c[1] for c in factory.calls] == ["cuda"]
+    assert len(made[0].calls) == 1
+
+
+def test_batched_then_unbatched_failure_goes_to_cpu(make_cfg):
+    cfg = make_cfg(whisper={"batch_size": 8})
+    factory = Factory(fail_on_iter_devices={"cuda"})
+    bfactory, made = make_batched(fail=True)
+    result = Transcriber(cfg.whisper, cfg.segment, model_factory=factory, batched_factory=bfactory).transcribe("v.mp4")
+    assert result.device == "cpu"
+    assert [c[1] for c in factory.calls] == ["cuda", "cpu"]

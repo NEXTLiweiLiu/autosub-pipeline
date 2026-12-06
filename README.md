@@ -343,6 +343,7 @@ download:
   source_sub_langs: [en, ja, ko]   # use site subtitles in this order
   min_duration: 0                  # reject videos shorter than N seconds (0 = off)
   cookies_from_browser: null       # "chrome" / "edge" for sites that need login
+  concurrent_fragments: 4          # parallel fragment downloads (faster for long videos)
 
 whisper:
   model: large-v3
@@ -351,6 +352,7 @@ whisper:
   language: null            # null = auto detect; or en / ja / ko
   beam_size: 5
   vad: true
+  batch_size: 8             # batched GPU inference, about 3x faster; 0 = off. Over 8 can overflow 8 GB VRAM and get much slower
 
 segment:
   max_duration: 7.0         # longest a single cue may stay on screen
@@ -366,6 +368,7 @@ translator:
   batch_size: 30
   context_lines: 6
   extra_instructions: ""    # e.g. "Korean variety show, casual tone"
+  concurrency: 4            # batches translated in parallel (1 = one after another)
 
 server:
   enabled: true

@@ -173,3 +173,9 @@ def test_ytdlp_error_becomes_download_failed(make_cfg):
     fake = FakeYDL({}, fail=yt_dlp.utils.DownloadError("ERROR: Unsupported URL: https://x"))
     with pytest.raises(DownloadFailed, match="^Unsupported URL"):
         Downloader(cfg, ydl_factory=fake.factory).download("https://x")
+
+
+def test_concurrent_fragments_option(make_cfg, tmp_path):
+    opts = Downloader(make_cfg(download={"concurrent_fragments": 6})).download_opts(tmp_path, None)
+    assert opts["concurrent_fragment_downloads"] == 6
+    assert Downloader(make_cfg()).download_opts(tmp_path, None)["concurrent_fragment_downloads"] == 4

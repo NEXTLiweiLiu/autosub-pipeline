@@ -83,10 +83,13 @@ ProgressFn = Callable[[float], None]
 
 
 class Transcriber:
-    def __init__(self, whisper_cfg, segment_cfg, model_factory=None):
+    def __init__(self, whisper_cfg, segment_cfg, model_factory=None, batched_factory=None):
         self.cfg = whisper_cfg
         self.seg_opts = SegmentOptions.from_config(segment_cfg)
         self._model_factory = model_factory  # injected in tests
+        self._batched_factory = batched_factory  # injected in tests
+        self._pipeline = None
+        self._pipeline_model = None
         self._model = None
         self.device: str | None = None
         self.compute_type: str | None = None
@@ -152,16 +155,37 @@ class Transcriber:
         self._load([("cpu", "int8")])
 
     # ----- transcription -------------------------------------------------
-    def _run(self, path: Path, progress: ProgressFn | None) -> TranscriptionResult:
+    def use_batched(self) -> bool:
+        """Batched inference: GPU only, and it needs VAD to cut the audio into chunks."""
+        return int(getattr(self.cfg, "batch_size", 0) or 0) > 0 and self.device == "cuda" and bool(self.cfg.vad)
+
+    def _batched_pipeline(self, model):
+        if self._pipeline is None or self._pipeline_model is not model:
+            factory = self._batched_factory
+            if factory is None:
+                from faster_whisper import BatchedInferencePipeline
+
+                factory = BatchedInferencePipeline
+            self._pipeline = factory(model=model)
+            self._pipeline_model = model
+        return self._pipeline
+
+    def _run(self, path: Path, progress: ProgressFn | None, batched: bool = False) -> TranscriptionResult:
         model = self.load()
-        segments, info = model.transcribe(
-            str(path),
+        kwargs = dict(
             language=self.cfg.language or None,
             beam_size=int(self.cfg.beam_size),
             vad_filter=bool(self.cfg.vad),
             word_timestamps=True,
             condition_on_previous_text=False,
         )
+        if batched:
+            log.info("Batched transcription (batch_size=%d)", int(self.cfg.batch_size))
+            segments, info = self._batched_pipeline(model).transcribe(
+                str(path), batch_size=int(self.cfg.batch_size), **kwargs
+            )
+        else:
+            segments, info = model.transcribe(str(path), **kwargs)
         total = float(getattr(info, "duration", 0.0) or 0.0)
         words: list[Word] = []
         for seg in segments:  # lazy generator: GPU errors surface here
@@ -178,11 +202,22 @@ class Transcriber:
 
     def transcribe(self, path: Path | str, progress: ProgressFn | None = None) -> TranscriptionResult:
         path = Path(path)
+        self.load()
+        batched = self.use_batched()
         try:
-            return self._run(path, progress)
+            return self._run(path, progress, batched)
         except Exception as exc:
-            if self.device == "cuda" and is_cuda_error(exc):
-                log.error("GPU transcription failed (%s); retrying on CPU", exc)
-                self._fallback_to_cpu()
-                return self._run(path, progress)
-            raise
+            if not (self.device == "cuda" and is_cuda_error(exc)):
+                raise
+            if batched:
+                # Usually out of memory with large batches: stay on the GPU, one chunk at a time.
+                log.warning("Batched GPU transcription failed (%s); retrying without batching", exc)
+                try:
+                    return self._run(path, progress, False)
+                except Exception as exc2:
+                    if not (self.device == "cuda" and is_cuda_error(exc2)):
+                        raise
+                    exc = exc2
+            log.error("GPU transcription failed (%s); retrying on CPU", exc)
+            self._fallback_to_cpu()
+            return self._run(path, progress, False)

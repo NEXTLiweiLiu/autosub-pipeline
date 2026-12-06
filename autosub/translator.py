@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
 from .srt import Cue
@@ -178,6 +180,18 @@ def openai_chat_fn(cfg) -> ChatFn:
     return chat
 
 
+def split_groups(batches: list, n: int) -> list[list]:
+    """Split batches into at most n contiguous groups of nearly equal size."""
+    n = max(1, min(n, len(batches)))
+    base, extra = divmod(len(batches), n)
+    groups, start = [], 0
+    for g in range(n):
+        end = start + base + (1 if g < extra else 0)
+        groups.append(batches[start:end])
+        start = end
+    return [g for g in groups if g]
+
+
 class Translator:
     def __init__(self, cfg, chat_fn: ChatFn | None = None, sleep: Callable[[float], None] = time.sleep):
         self.cfg = cfg
@@ -236,20 +250,51 @@ class Translator:
         title: str = "",
         progress: ProgressFn | None = None,
     ) -> list[Cue]:
-        """Return new cues with translated text and the exact source timing."""
+        """Return new cues with translated text and the exact source timing.
+
+        Batches are split into `concurrency` contiguous groups translated in parallel.
+        Inside a group batches run in order, so each batch still gets the previous
+        translations as context; only the first batch of a group starts without it.
+        """
         items = [(n, cue.text.replace("\n", " ").strip()) for n, cue in enumerate(cues, start=1)]
         size = max(1, int(self.cfg.batch_size))
-        ctx_n = max(0, int(self.cfg.context_lines))
+        batches = [items[i : i + size] for i in range(0, len(items), size)]
+        groups = split_groups(batches, max(1, int(getattr(self.cfg, "concurrency", 1) or 1)))
         translated: dict[int, str] = {}
-        history: list[tuple[str, str]] = []
-        for offset in range(0, len(items), size):
-            batch = items[offset : offset + size]
-            context = history[-ctx_n:] if ctx_n else []
-            result = self._translate_batch(batch, source_lang, title, context)
-            translated.update(result)
-            history.extend((src, result[i]) for i, src in batch)
-            if progress:
-                progress(min(offset + len(batch), len(items)), len(items))
+        lock = threading.Lock()
+        failed = threading.Event()
+        done = [0]
+
+        def run_group(group: list[list[tuple[int, str]]]) -> None:
+            ctx_n = max(0, int(self.cfg.context_lines))
+            history: list[tuple[str, str]] = []
+            for batch in group:
+                if failed.is_set():
+                    return
+                context = history[-ctx_n:] if ctx_n else []
+                result = self._translate_batch(batch, source_lang, title, context)
+                history.extend((src, result[i]) for i, src in batch)
+                with lock:
+                    translated.update(result)
+                    done[0] += len(batch)
+                    if progress:
+                        progress(done[0], len(items))
+
+        if len(groups) <= 1:
+            for group in groups:
+                run_group(group)
+        else:
+            log.info("Translating %d lines in %d batches, %d in parallel", len(items), len(batches), len(groups))
+            with ThreadPoolExecutor(max_workers=len(groups), thread_name_prefix="translate") as pool:
+                futures = [pool.submit(run_group, g) for g in groups]
+                first_error: BaseException | None = None
+                for future in as_completed(futures):
+                    exc = future.exception()
+                    if exc is not None and first_error is None:
+                        first_error = exc
+                        failed.set()  # other groups stop after their current batch
+            if first_error is not None:
+                raise first_error
         out: list[Cue] = []
         for n, cue in enumerate(cues, start=1):
             text = translated.get(n, "").strip() or cue.text

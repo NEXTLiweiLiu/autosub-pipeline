@@ -162,3 +162,43 @@ def test_translate_text(make_cfg):
     cfg = make_cfg()
     chat = FakeChat()
     assert Translator(cfg.translator, chat_fn=chat).translate_text("Hello") == "ZH:Hello"
+
+
+def test_split_groups():
+    from autosub.translator import split_groups
+
+    assert split_groups(list(range(10)), 4) == [[0, 1, 2], [3, 4, 5], [6, 7], [8, 9]]
+    assert split_groups([1, 2], 8) == [[1], [2]]
+    assert split_groups([], 4) == []
+    assert split_groups([1, 2, 3], 1) == [[1, 2, 3]]
+
+
+def test_concurrent_translation_keeps_order_and_timing(make_cfg):
+    cfg = make_cfg(translator={"batch_size": 2, "concurrency": 2})
+    chat = FakeChat()
+    progress = []
+    src = cues(8)  # 4 batches -> 2 groups of 2 batches
+    out = Translator(cfg.translator, chat_fn=chat, sleep=lambda s: None).translate_cues(
+        src, "en", progress=lambda d, t: progress.append((d, t))
+    )
+    assert [c.text for c in out] == [f"ZH:line {i}" for i in range(1, 9)]
+    assert [(c.start, c.end) for c in out] == [(c.start, c.end) for c in src]
+    assert len(chat.calls) == 4
+    assert sorted(progress)[-1] == (8, 8)
+    # Inside a group the second batch gets context; the first batch of each group does not.
+    by_first_id = {request_lines(m)[0]["id"]: m[-1]["content"] for m in chat.calls}
+    assert "=>" not in by_first_id[1] and "=>" not in by_first_id[5]
+    assert "line 2 => ZH:line 2" in by_first_id[3]
+    assert "line 6 => ZH:line 6" in by_first_id[7]
+
+
+def test_concurrent_failure_propagates(make_cfg):
+    cfg = make_cfg(translator={"batch_size": 1, "concurrency": 3, "max_retries": 1})
+
+    def behaviour(lines, n):
+        if lines[0]["id"] == 2:
+            raise FatalTranslationError("bad key")
+        return reply(lines)
+
+    with pytest.raises(FatalTranslationError):
+        Translator(cfg.translator, chat_fn=FakeChat(behaviour), sleep=lambda s: None).translate_cues(cues(6))

@@ -152,6 +152,7 @@ class Downloader:
                 "outtmpl": {"default": str(job_dir / "%(title).150B [%(id)s].%(ext)s")},
                 "format": "bv*+ba/b",
                 "merge_output_format": "mp4",
+                "concurrent_fragment_downloads": max(1, int(self.cfg.download.concurrent_fragments)),
                 "writesubtitles": bool(sub_key),
                 "writeautomaticsub": False,
                 "subtitleslangs": [sub_key] if sub_key else [],

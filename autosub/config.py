@@ -23,6 +23,7 @@ DEFAULTS: dict[str, Any] = {
         "source_sub_langs": ["en", "ja", "ko"],
         "min_duration": 0,
         "cookies_from_browser": None,
+        "concurrent_fragments": 4,
     },
     "whisper": {
         "model": "large-v3",
@@ -31,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
         "language": None,
         "beam_size": 5,
         "vad": True,
+        "batch_size": 8,
     },
     "segment": {
         "max_duration": 7.0,
@@ -50,6 +52,7 @@ DEFAULTS: dict[str, Any] = {
         "temperature": 0.3,
         "timeout": 120,
         "max_retries": 3,
+        "concurrency": 4,
     },
     "server": {
         "enabled": True,
@@ -139,6 +142,7 @@ class DownloadConfig:
     source_sub_langs: list[str]
     min_duration: float
     cookies_from_browser: str | None
+    concurrent_fragments: int
 
 
 @dataclass
@@ -149,6 +153,7 @@ class WhisperConfig:
     language: str | None
     beam_size: int
     vad: bool
+    batch_size: int
 
 
 @dataclass
@@ -172,6 +177,7 @@ class TranslatorConfig:
     temperature: float
     timeout: float
     max_retries: int
+    concurrency: int
 
     @property
     def api_key(self) -> str:
