@@ -1,0 +1,46 @@
+# autosub configuration. Copy to config.yaml (scripts\setup.ps1 does this).
+# Anything left out uses the built-in default. Restart autosub after changes.
+# Secrets (API key, token) belong in .env, never here.
+
+share_dir: "D:/Subs"        # shared folder
+poll_interval: 5            # seconds between folder scans
+settle_seconds: 15          # wait until a copied file stops changing
+subtitle_suffix: ".zh.srt"
+keep_source_srt: true       # also save <stem>.<lang>.srt
+
+download:
+  source_sub_langs: [en, ja, ko]   # use site subtitles in this order
+  min_duration: 0                  # reject videos shorter than N seconds (0 = off)
+  cookies_from_browser: null       # "chrome" / "edge" for sites that need login
+
+whisper:
+  model: large-v3
+  device: auto              # auto / cuda / cpu
+  compute_type: float16     # int8_float16 uses less VRAM
+  language: null            # null = auto detect; or en / ja / ko
+  beam_size: 5
+  vad: true
+
+segment:
+  max_duration: 7.0         # longest a single cue may stay on screen
+  pause_split: 0.8          # split at pauses longer than this
+  max_chars_spaced: 84      # English / Korean
+  max_chars_cjk: 32         # Japanese
+  min_display: 0.8
+
+translator:
+  base_url: https://api.deepseek.com
+  model: deepseek-chat
+  api_key_env: DEEPSEEK_API_KEY
+  batch_size: 30
+  context_lines: 6
+  extra_instructions: ""    # e.g. "Korean variety show, casual tone"
+  json_mode: true           # set false if the service does not support JSON mode
+  # temperature: 0.3
+  # timeout: 120            # seconds per request
+  # max_retries: 3          # attempts per batch before it is split
+
+server:
+  enabled: true
+  port: 8765
+  token_env: AUTOSUB_TOKEN

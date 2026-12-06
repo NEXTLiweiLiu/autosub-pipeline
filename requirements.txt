@@ -1,0 +1,18 @@
+# Speech recognition (CTranslate2 backend, no PyTorch)
+faster-whisper>=1.1.1
+# faster-whisper 1.2.x calls av.open(metadata_errors=...), which PyAV 19 removed
+av>=11,<19
+# CUDA 12 libraries for CTranslate2 on Windows (loaded via os.add_dll_directory)
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9,<10
+
+# Downloading (update often: pip install -U -r requirements.txt)
+yt-dlp[default,curl-cffi]
+
+# Translation (any OpenAI-compatible API)
+openai>=1.40
+
+PyYAML>=6.0
+
+# Tests
+pytest>=8.0
