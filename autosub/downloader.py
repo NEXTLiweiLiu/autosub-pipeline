@@ -28,6 +28,11 @@ MAX_PLAYLIST_ITEMS = 50
 _TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>|\{\\[^}]*\}")
 
 
+def video_folder_name(stem: str) -> str:
+    """Folder name for a finished video (Windows drops trailing dots and spaces)."""
+    return stem.strip().rstrip(". ") or "video"
+
+
 class DownloadFailed(RuntimeError):
     pass
 
@@ -244,7 +249,12 @@ class Downloader:
                 sub_lang = None
 
         target = share / video.name
-        if target.exists():
+        in_folder = share / video_folder_name(stem) / video.name
+        if in_folder.exists() and not target.exists():
+            # Re-sent link for a video that was already finished and moved into its folder.
+            log.warning("%s already exists in %s; keeping the existing file", video.name, in_folder.parent.name)
+            target = in_folder
+        elif target.exists():
             log.warning("%s already exists in the share folder; keeping the existing file", target.name)
         else:
             shutil.move(str(video), str(target))

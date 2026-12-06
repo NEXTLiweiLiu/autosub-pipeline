@@ -7,6 +7,7 @@ poll_interval: 5            # seconds between folder scans
 settle_seconds: 15          # wait until a copied file stops changing
 subtitle_suffix: ".zh.srt"
 keep_source_srt: true       # also save <stem>.<lang>.srt
+organize_into_folders: true # move each finished video + subtitles into its own folder
 
 download:
   source_sub_langs: [en, ja, ko]   # use site subtitles in this order

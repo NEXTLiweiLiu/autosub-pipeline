@@ -8,6 +8,7 @@ links/done or links/failed (with the error appended).
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import sys
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .downloader import VIDEO_EXTS, Downloader, DownloadFailed
+from .downloader import VIDEO_EXTS, Downloader, DownloadFailed, video_folder_name
 from .srt import atomic_write_text, read_srt, write_srt
 from .transcriber import Transcriber
 from .translator import Translator
@@ -317,7 +318,9 @@ class Watcher:
         took = fmt_duration(time.monotonic() - started)
         out = self.subtitle_path(video).name
         log.info("Wrote %s (%d cues, %s, %s)", out, len(cues), origin, took)
-        self.status.result(True, f"{out} ({len(cues)} cues, {origin}, {took})")
+        moved = self.organize(video)
+        where = f" -> {moved.parent.name}/" if moved else ""
+        self.status.result(True, f"{out} ({len(cues)} cues, {origin}, {took}){where}")
 
     def _write_failed(self, video: Path, exc: BaseException) -> None:
         text = (
@@ -392,6 +395,83 @@ class Watcher:
         except OSError as exc:
             log.error("Could not move %s: %s", link_file.name, exc)
 
+    # ----- folders ---------------------------------------------------------
+    def related_subtitles(self, video: Path) -> list[Path]:
+        """Subtitle files next to the video that belong to it: <stem>.zh.srt and <stem>.<lang>.srt."""
+        prefix = video.stem + "."
+        output = self.subtitle_path(video).name
+        found = []
+        for p in video.parent.glob(f"{glob_escape(video.stem)}.*.srt"):
+            if not p.name.startswith(prefix):
+                continue
+            tag = p.name[len(prefix):-len(".srt")]
+            if p.name == output or LANG_TAG_RE.match(tag):
+                found.append(p)
+        return sorted(found)
+
+    def folder_for(self, video: Path) -> Path:
+        """<share>/<video name>/, or "<name> (2)" if that folder already holds a different file of this name."""
+        name = video_folder_name(video.stem)
+        folder, n = self.cfg.share_dir / name, 2
+        while folder.exists() and (not folder.is_dir() or (folder / video.name).exists()):
+            folder = self.cfg.share_dir / f"{name} ({n})"
+            n += 1
+        return folder
+
+    def organize(self, video: Path) -> Path | None:
+        """Move a finished video and its subtitles into their own folder. Returns the new video path.
+
+        The video moves first: if it is open (e.g. being played over SMB) nothing moves
+        and the next pass tries again, so subtitles are never separated from a video
+        that would then be transcribed again.
+        """
+        if not self.cfg.organize_into_folders or video.parent != self.cfg.share_dir:
+            return None
+        if not video.is_file() or not self.subtitle_path(video).exists() or self.failed_path(video).exists():
+            return None
+        subs = self.related_subtitles(video)
+        folder = self.folder_for(video)
+        try:
+            folder.mkdir(exist_ok=True)
+            os.replace(video, folder / video.name)
+        except OSError as exc:
+            log.info("Cannot move %s into its folder yet (%s); will retry", video.name, exc)
+            return None
+        for sub in subs:
+            try:
+                os.replace(sub, folder / sub.name)
+            except OSError as exc:
+                log.warning("Could not move %s (%s); will retry", sub.name, exc)
+        log.info("Moved %s and %d subtitle file(s) into %s", video.name, len(subs), folder.name)
+        return folder / video.name
+
+    def organize_pending(self) -> None:
+        """Move finished videos still in the share root, and subtitles left behind by a failed move."""
+        if not self.cfg.organize_into_folders:
+            return
+        try:
+            entries = sorted(self.cfg.share_dir.iterdir())
+        except OSError:
+            return
+        for path in entries:
+            if path.is_file() and path.suffix.lower() in VIDEO_EXTS and not path.name.startswith((".", "~")):
+                self.organize(path)
+        for sub in self.cfg.share_dir.glob("*.srt"):
+            stem, _, tag = sub.name[: -len(".srt")].rpartition(".")
+            if not stem or not (LANG_TAG_RE.match(tag) or sub.name.endswith(self.cfg.subtitle_suffix)):
+                continue
+            if any((self.cfg.share_dir / (stem + ext)).exists() for ext in VIDEO_EXTS):
+                continue  # its video is still in the root
+            folder = self.cfg.share_dir / video_folder_name(stem)
+            if folder.is_dir() and any(
+                p.stem == stem and p.suffix.lower() in VIDEO_EXTS for p in folder.iterdir()
+            ):
+                try:
+                    os.replace(sub, folder / sub.name)
+                    log.info("Moved leftover %s into %s", sub.name, folder.name)
+                except OSError as exc:
+                    log.warning("Could not move %s (%s)", sub.name, exc)
+
     # ----- loop ------------------------------------------------------------
     def update_queue_info(self) -> None:
         try:
@@ -403,6 +483,7 @@ class Watcher:
     def run_once(self) -> tuple[int, int]:
         """One pass. Returns (jobs processed, videos still settling)."""
         jobs = 0
+        self.organize_pending()
         for link in self.pending_links():
             if self.stop_event.is_set():
                 return jobs, 0

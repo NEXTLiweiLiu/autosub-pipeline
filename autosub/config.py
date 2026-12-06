@@ -19,6 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "settle_seconds": 15,
     "subtitle_suffix": ".zh.srt",
     "keep_source_srt": True,
+    "organize_into_folders": True,
     "download": {
         "source_sub_langs": ["en", "ja", "ko"],
         "min_duration": 0,
@@ -203,6 +204,7 @@ class Config:
     settle_seconds: float
     subtitle_suffix: str
     keep_source_srt: bool
+    organize_into_folders: bool
     download: DownloadConfig
     whisper: WhisperConfig
     segment: SegmentConfig
@@ -263,6 +265,7 @@ def from_dict(data: dict) -> Config:
         settle_seconds=float(merged["settle_seconds"]),
         subtitle_suffix=str(merged["subtitle_suffix"]),
         keep_source_srt=bool(merged["keep_source_srt"]),
+        organize_into_folders=bool(merged["organize_into_folders"]),
         download=_section(DownloadConfig, merged["download"], "download"),
         whisper=_section(WhisperConfig, merged["whisper"], "whisper"),
         segment=_section(SegmentConfig, merged["segment"], "segment"),

@@ -291,3 +291,111 @@ def test_cleanup_downloads(make_cfg):
     (stale / "part.mp4.part").write_bytes(b"x")
     w.cleanup_downloads()
     assert list(cfg.downloading_dir.iterdir()) == []
+
+
+# ----- organize_into_folders ---------------------------------------------------
+
+def test_finished_video_moves_into_its_own_folder(make_cfg):
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg)
+    add_video(cfg, "Movie [abc].mp4")
+    (cfg.share_dir / "Other [x].mp4").write_bytes(b"1" * 10)  # unrelated, not finished yet
+    w.run_once()
+    folder = cfg.share_dir / "Movie [abc]"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "Movie [abc].ja.srt",
+        "Movie [abc].mp4",
+        "Movie [abc].zh.srt",
+    ]
+    assert not (cfg.share_dir / "Movie [abc].mp4").exists()
+    assert "-> Movie [abc]/" in cfg.status_file.read_text(encoding="utf-8")
+    # Next pass: nothing is reprocessed, the other video is processed and moved too
+    w.run_once()
+    assert len(w.transcriber.calls) == 2
+    assert (cfg.share_dir / "Other [x]" / "Other [x].zh.srt").exists()
+
+
+def test_failed_video_stays_in_root(make_cfg):
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg, translator=FakeTranslator(error=RuntimeError("API down")))
+    add_video(cfg)
+    w.run_once()
+    assert (cfg.share_dir / "Movie.mp4").exists()
+    assert (cfg.share_dir / "Movie.failed.txt").exists()
+    assert not (cfg.share_dir / "Movie").exists()
+
+
+def test_existing_finished_videos_are_organized(make_cfg):
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg)
+    add_video(cfg, "Old.mkv")
+    write_srt(cfg.share_dir / "Old.zh.srt", [Cue(0, 1, "x")])
+    write_srt(cfg.share_dir / "Old.ko.srt", [Cue(0, 1, "y")])
+    write_srt(cfg.share_dir / "Old.notes.srt", [Cue(0, 1, "z")])  # not a language tag: left alone
+    w.run_once()
+    assert w.transcriber.calls == []
+    assert sorted(p.name for p in (cfg.share_dir / "Old").iterdir()) == ["Old.ko.srt", "Old.mkv", "Old.zh.srt"]
+    assert (cfg.share_dir / "Old.notes.srt").exists()
+
+
+def test_video_in_use_is_retried(make_cfg, monkeypatch):
+    import autosub.watcher as watcher_mod
+
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg)
+    add_video(cfg)
+    real_replace = os.replace
+    busy = {"on": True}
+
+    def fake_replace(src, dst):
+        if busy["on"] and str(src).endswith(".mp4"):
+            raise PermissionError("file is being used by another process")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(watcher_mod.os, "replace", fake_replace)
+    w.run_once()
+    # Nothing separated: video and both subtitles still together in the root
+    for name in ("Movie.mp4", "Movie.zh.srt", "Movie.ja.srt"):
+        assert (cfg.share_dir / name).exists()
+    busy["on"] = False
+    w.run_once()
+    assert (cfg.share_dir / "Movie" / "Movie.mp4").exists()
+    assert (cfg.share_dir / "Movie" / "Movie.zh.srt").exists()
+    assert len(w.transcriber.calls) == 1  # not transcribed again
+
+
+def test_leftover_subtitle_follows_its_video(make_cfg):
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg)
+    folder = cfg.share_dir / "Show"
+    folder.mkdir()
+    (folder / "Show.mp4").write_bytes(b"v")
+    write_srt(folder / "Show.zh.srt", [Cue(0, 1, "a")])
+    write_srt(cfg.share_dir / "Show.en.srt", [Cue(0, 1, "b")])
+    w.run_once()
+    assert (folder / "Show.en.srt").exists() and not (cfg.share_dir / "Show.en.srt").exists()
+
+
+def test_name_collision_uses_numbered_folder(make_cfg):
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg)
+    old = cfg.share_dir / "Movie"
+    old.mkdir()
+    (old / "Movie.mp4").write_bytes(b"older")
+    add_video(cfg)
+    w.run_once()
+    assert (old / "Movie.mp4").read_bytes() == b"older"
+    assert (cfg.share_dir / "Movie (2)" / "Movie.mp4").exists()
+    assert (cfg.share_dir / "Movie (2)" / "Movie.zh.srt").exists()
+
+
+def test_resent_link_finds_video_in_folder(make_cfg):
+    cfg = make_cfg(organize_into_folders=True)
+    w = make_watcher(cfg)
+    link = cfg.links_dir / "e.txt"
+    link.write_text("https://example.com/v/four", encoding="utf-8")
+    age(link)
+    w.run_once()
+    folder = cfg.share_dir / "Clip four [four]"
+    assert (folder / "Clip four [four].zh.srt").exists()
+    assert len(w.transcriber.calls) == 1

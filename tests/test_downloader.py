@@ -179,3 +179,23 @@ def test_concurrent_fragments_option(make_cfg, tmp_path):
     opts = Downloader(make_cfg(download={"concurrent_fragments": 6})).download_opts(tmp_path, None)
     assert opts["concurrent_fragment_downloads"] == 6
     assert Downloader(make_cfg()).download_opts(tmp_path, None)["concurrent_fragment_downloads"] == 4
+
+
+def test_existing_video_in_its_folder_is_reused(make_cfg):
+    cfg = make_cfg()
+    folder = cfg.share_dir / "Video v5 [v5]"
+    folder.mkdir(parents=True)
+    (folder / "Video v5 [v5].mp4").write_bytes(b"done")
+    fake = FakeYDL(entry("v5", 100))
+    result = Downloader(cfg, ydl_factory=fake.factory).download("https://example.com/v5")
+    assert result.video_path == folder / "Video v5 [v5].mp4"
+    assert not (cfg.share_dir / "Video v5 [v5].mp4").exists()
+    assert list(cfg.downloading_dir.iterdir()) == []
+
+
+def test_video_folder_name():
+    from autosub.downloader import video_folder_name
+
+    assert video_folder_name("Movie [x]") == "Movie [x]"
+    assert video_folder_name("Ends with dot. ") == "Ends with dot"
+    assert video_folder_name("...") == "video"

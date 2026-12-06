@@ -300,10 +300,13 @@ PC 收到链接后会返回类似 `Queued: https://...` 的消息，显示在通
 ```
 D:\Subs\
 ├── STATUS.txt                     current job / last result
-├── Movie Title [abc123].mp4       downloaded video
-├── Movie Title [abc123].en.srt    original-language subtitles (cache)
-├── Movie Title [abc123].zh.srt    Chinese subtitles  <- the one you watch with
-├── Other Video.failed.txt         error details; delete it to retry
+├── Movie Title [abc123]\          one folder per finished video
+│   ├── Movie Title [abc123].mp4       the video
+│   ├── Movie Title [abc123].en.srt    original-language subtitles (cache)
+│   └── Movie Title [abc123].zh.srt    Chinese subtitles  <- the one you watch with
+├── New Video.mp4                  just added / still being processed
+├── Other Video.mp4                failed: stays here...
+├── Other Video.failed.txt         ...with the error; delete it to retry
 ├── links\
 │   ├── 20261206-120501.txt        pending link
 │   ├── done\                      processed links
@@ -321,10 +324,14 @@ D:\Subs\
 | `links/failed/*.txt` | 下载失败的链接，文件末尾写有错误原因 |
 | `STATUS.txt` | 当前在做什么，或者最后一次的结果 |
 
-想**重新翻译**某个视频：删掉它的 `.zh.srt`，程序会用缓存的原文字幕重新翻译。
-想**重新识别加翻译**：把 `.zh.srt` 和原文 `.srt` 一起删掉。
+想**重新翻译**某个视频：删掉它的 `.zh.srt`，把视频和原文 `.srt` 移回根目录，程序会用缓存的原文字幕重新翻译。
+想**重新识别加翻译**：删掉 `.zh.srt` 和原文 `.srt`，再把视频移回根目录。
 
-程序**不会自动删除视频**，看完后记得手动清理，以免硬盘被占满。
+字幕生成后，视频和它的字幕会一起移进**以视频名命名的新文件夹**（`organize_into_folders: false` 可以关闭）。视频正在被播放时暂时移不动，程序会在之后自动再试。处理失败的视频留在根目录，方便看到和重试。
+
+> 处理只看根目录：放进子文件夹的视频不会被处理。重新翻译、重新识别时，在视频所在的文件夹里删字幕，再把视频移回根目录即可。
+
+程序**不会自动删除视频**，看完后记得手动清理（删掉整个文件夹即可），以免硬盘被占满。
 
 ---
 
@@ -338,6 +345,7 @@ poll_interval: 5            # seconds between folder scans
 settle_seconds: 15          # wait until a copied file stops changing
 subtitle_suffix: ".zh.srt"
 keep_source_srt: true       # also save <stem>.<lang>.srt
+organize_into_folders: true # move each finished video + subtitles into its own folder
 
 download:
   source_sub_langs: [en, ja, ko]   # use site subtitles in this order

@@ -17,6 +17,7 @@ def make_cfg(tmp_path, monkeypatch):
         data = {
             "share_dir": str(tmp_path / "share"),
             "settle_seconds": 0,
+            "organize_into_folders": False,
             "poll_interval": 0.05,
             "translator": {"api_key_env": "TEST_API_KEY", "batch_size": 3, "max_retries": 2, "concurrency": 1},
             "whisper": {"batch_size": 0},
