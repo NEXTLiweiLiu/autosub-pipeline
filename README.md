@@ -459,6 +459,16 @@ git pull
 - 是否以管理员身份运行过 `create_share.ps1`
 - 微软账户登录的电脑：用户名是邮箱，密码是账户密码，不是 PIN 码
 
+**一直提示 SMB 需要认证（微软账户 + PIN 登录的电脑）**
+
+Windows 开启了"仅允许 Windows Hello 登录"时，微软账户密码通常无法用于 SMB。建一个只用来访问共享的本地账户（**以管理员身份**运行，按提示设置密码；账户不会出现在登录界面）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\add_share_user.ps1 -Path "D:\Subs"
+```
+
+然后在 iPad 上用户名填 `ipad`（不行的话填 `电脑名\ipad`），密码填刚才设置的。不需要时用 `Remove-LocalUser ipad` 删除。
+
 **快捷指令提示连接失败**
 
 - PC 端程序是否在运行（任务管理器里应该有 `pythonw.exe`）
