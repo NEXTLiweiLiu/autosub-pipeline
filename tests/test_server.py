@@ -118,3 +118,11 @@ def test_extract_url():
     assert extract_url("x (https://a.b/c).") == "https://a.b/c"
     assert extract_url("ftp://a.b") is None
     assert extract_url(None) is None
+
+
+def test_browser_open_of_add_explains(server):
+    cfg, base, queued = server
+    status, body = call(base + "/add")
+    assert status == 400
+    assert "for the iPad Shortcut" in body and "Status page" in body
+    assert link_files(cfg) == [] and queued == []

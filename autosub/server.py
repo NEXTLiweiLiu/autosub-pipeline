@@ -173,6 +173,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, render_status_page(self.server.cfg), "text/html; charset=utf-8")
         elif parts.path == "/add":
             query = parse_qs(parts.query)
+            if "url" not in query and "token" not in query:
+                # Someone opened the Shortcut URL in a browser: explain instead of "invalid token".
+                host = self.headers.get("Host") or f"<pc-ip>:{self.server.cfg.server.port}"
+                self._send(
+                    400,
+                    "This address is for the iPad Shortcut, not for a browser.\n"
+                    "The Shortcut must send a POST with JSON: {\"url\": \"...\", \"token\": \"...\"}.\n"
+                    "To use it: share a video -> \"Send to PC\".\n\n"
+                    f"Status page and link form: http://{host}/\n",
+                )
+                return
             self._handle_add(
                 query.get("url", [None])[0], query.get("token", [None])[0], as_html=False
             )
