@@ -44,3 +44,11 @@ def test_env_example_has_only_placeholders():
             values[key.strip()] = value.strip()
     assert values["DEEPSEEK_API_KEY"] == "sk-xxxxxxxxxxxxxxxx"
     assert values["AUTOSUB_TOKEN"] == "change-me-to-a-long-random-string"
+
+
+def test_create_share_hotspot_rules_are_scoped():
+    script = (ROOT / "scripts" / "create_share.ps1").read_text(encoding="utf-8")
+    assert "[switch]$AllowHotspot" in script
+    assert "$HotspotSubnet = '192.168.137.0/24'" in script
+    # Hotspot rules must always be limited to the hotspot subnet.
+    assert "-RemoteAddress $HotspotSubnet" in script

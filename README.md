@@ -397,6 +397,24 @@ SMB 和链接接口默认只能在同一个 Wi-Fi 下使用。想在外面也能
 
 ---
 
+## 用 PC 热点连接
+
+PC 所在的网络不方便用时（比如公寓、宿舍、酒店的公共网络，通常是"公用"网络，设备之间不能互访），可以让 iPad 直接连 PC 开的移动热点。需要 PC 有无线网卡。
+
+1. **以管理员身份**运行一次（会额外放行热点网段 `192.168.137.0/24` 访问 SMB 和端口 8765，其他网络不受影响）：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\create_share.ps1 -Path "D:\Subs" -AllowHotspot
+   ```
+
+2. PC：设置 → 网络和 Internet → **移动热点** → 共享"以太网"，方式选 WLAN → 打开
+3. iPad 连上这个热点
+4. iPad 上的地址都用 **`192.168.137.1`**：`smb://192.168.137.1`、`http://192.168.137.1:8765/add`
+
+取消热点放行：把 `-AllowHotspot` 换成 `-DisableHotspot` 再运行一次。
+
+---
+
 ## 在另一台电脑上部署
 
 1. 按 [PC 安装](#pc-安装) 的第 1～3 步 clone 并运行 `setup.ps1`

@@ -1,12 +1,20 @@
 # Create the shared folder for the iPad and open the firewall (Private networks only).
 # Run as administrator:
 #   powershell -ExecutionPolicy Bypass -File scripts\create_share.ps1 -Path "D:\Subs"
+#
+# -AllowHotspot: also allow SMB (TCP 445) and the autosub port from the Windows
+#   Mobile Hotspot subnet only (default 192.168.137.0/24), whatever network profile
+#   Windows gives the hotspot adapter (usually Public / unidentified).
+# -DisableHotspot: remove those hotspot rules again.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Path,
     [string]$ShareName = 'Subs',
     [int]$Port = 8765,
-    [string]$User = "$env:USERDOMAIN\$env:USERNAME"
+    [string]$User = "$env:USERDOMAIN\$env:USERNAME",
+    [switch]$AllowHotspot,
+    [switch]$DisableHotspot,
+    [string]$HotspotSubnet = '192.168.137.0/24'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,13 +78,32 @@ New-NetFirewallRule -Name $PortRuleName -DisplayName "autosub HTTP (TCP $Port)" 
     -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private | Out-Null
 Write-Host "Firewall: TCP $Port allowed on Private networks"
 
-# 5. Network profile check -----------------------------------------------------
+# 5. Firewall: Mobile Hotspot clients (optional) ---------------------------------
+$HotspotRules = @(
+    @{ Name = 'autosub-hotspot-smb'; Display = 'autosub hotspot SMB (TCP 445)'; Port = 445 },
+    @{ Name = "autosub-hotspot-http-$Port"; Display = "autosub hotspot HTTP (TCP $Port)"; Port = $Port }
+)
+if ($AllowHotspot -or $DisableHotspot) {
+    Get-NetFirewallRule -Name 'autosub-hotspot-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+}
+if ($AllowHotspot -and -not $DisableHotspot) {
+    foreach ($r in $HotspotRules) {
+        New-NetFirewallRule -Name $r.Name -DisplayName $r.Display -Direction Inbound -Protocol TCP `
+            -LocalPort $r.Port -RemoteAddress $HotspotSubnet -Action Allow -Profile Any | Out-Null
+    }
+    Write-Host "Firewall: TCP 445 and $Port allowed from Mobile Hotspot clients ($HotspotSubnet) only"
+    Write-Host "  Turn on: Settings > Network & internet > Mobile hotspot. PC address on the hotspot: 192.168.137.1"
+} elseif ($DisableHotspot) {
+    Write-Host "Firewall: Mobile Hotspot rules removed"
+}
+
+# 6. Network profile check -----------------------------------------------------
 $profiles = Get-NetConnectionProfile -ErrorAction SilentlyContinue
 foreach ($p in $profiles) {
     $color = if ($p.NetworkCategory -eq 'Public') { 'Yellow' } else { 'Green' }
     Write-Host "Network '$($p.Name)' ($($p.InterfaceAlias)): $($p.NetworkCategory)" -ForegroundColor $color
     if ($p.NetworkCategory -eq 'Public') {
-        Write-Host "  This network is Public; the iPad cannot connect. Set it to Private in Settings." -ForegroundColor Yellow
+        Write-Host "  This network is Public: the iPad cannot reach the share over it. Set it to Private, or use Tailscale or the Mobile Hotspot (-AllowHotspot)." -ForegroundColor Yellow
     }
 }
 Write-Host "Done." -ForegroundColor Green
