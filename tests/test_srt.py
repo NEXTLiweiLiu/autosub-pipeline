@@ -32,7 +32,9 @@ def test_round_trip(tmp_path):
     cues = [Cue(0.5, 1.25, "a"), Cue(2, 3.5, "둘째 줄\nこんにちは")]
     path = tmp_path / "x.srt"
     write_srt(path, cues)
-    content = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM for VLC on iPad
+    content = raw[3:].decode("utf-8")
     assert content.startswith("1\n00:00:00,500 --> 00:00:01,250\na\n")
     back = read_srt(path)
     assert [(c.start, c.end, c.text) for c in back] == [(0.5, 1.25, "a"), (2.0, 3.5, "둘째 줄\nこんにちは")]

@@ -112,4 +112,6 @@ def atomic_write_text(path: Path | str, content: str, encoding: str = "utf-8") -
 
 
 def write_srt(path: Path | str, cues: list[Cue]) -> None:
-    atomic_write_text(path, format_srt(cues))
+    # UTF-8 with BOM: VLC for iPad reads BOM-less .srt files as Windows-1252,
+    # which turns Chinese into mojibake. Every reader here uses utf-8-sig.
+    atomic_write_text(path, format_srt(cues), encoding="utf-8-sig")
