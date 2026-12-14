@@ -4,6 +4,7 @@ import pytest
 
 from autosub.downloader import (
     DownloadFailed,
+    DownloadRejected,
     Downloader,
     choose_sub_lang,
     clean_sub_text,
@@ -63,6 +64,13 @@ class FakeYDL:
 @pytest.fixture(autouse=True)
 def _reset():
     FakeYDL.instances = []
+
+
+@pytest.fixture(autouse=True)
+def _no_dns_pin(monkeypatch):
+    from autosub import netresolve
+
+    monkeypatch.setattr(netresolve, "pinned_ip_for_url", lambda _url: None)
 
 
 def entry(id_, duration, subs=None, auto=None, title=None):
@@ -130,6 +138,31 @@ def test_download_without_subtitles(make_cfg):
     assert opts["writesubtitles"] is False and opts["writeautomaticsub"] is False
 
 
+def test_download_reports_progress(make_cfg):
+    seen = []
+    fake = FakeYDL(entry("p1", 60))
+    base_factory = fake.factory
+
+    def factory(opts):
+        inst = base_factory(opts)
+        process = inst.process_ie_result
+
+        def process_with_progress(entry_data, download=True):
+            for hook in opts.get("progress_hooks", []):
+                hook({"status": "downloading", "downloaded_bytes": 25, "total_bytes": 100})
+                hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100})
+                hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100})
+            return process(entry_data, download)
+
+        inst.process_ie_result = process_with_progress
+        return inst
+
+    Downloader(cfg := make_cfg(), ydl_factory=factory).download("https://example.com/p1", status=seen.append)
+    assert cfg.share_dir.exists()
+    assert "Downloading (25%): Video p1" in seen
+    assert seen.count("Downloading (50%): Video p1") == 1
+
+
 def test_expected_subtitle_missing_falls_back(make_cfg):
     cfg = make_cfg()
     fake = FakeYDL(entry("v2", 300, subs={"ja": [{}]}), write_sub=False)
@@ -137,9 +170,12 @@ def test_expected_subtitle_missing_falls_back(make_cfg):
     assert result.source_sub_path is None and result.source_sub_lang is None
 
 
-def test_min_duration_rejects_short(make_cfg):
+def test_min_duration_rejects_short(make_cfg, monkeypatch):
+    from autosub import webvideo
+
     cfg = make_cfg(download={"min_duration": 600})
     fake = FakeYDL({"entries": [entry("a", 30), entry("b", 120)]})
+    monkeypatch.setattr(webvideo, "find_video", lambda *a, **k: pytest.fail("fallback should not run"))
     with pytest.raises(DownloadFailed, match="shorter than"):
         Downloader(cfg, ydl_factory=fake.factory).download("https://example.com/x")
     assert len(FakeYDL.instances) == 1  # never started downloading
@@ -199,3 +235,145 @@ def test_video_folder_name():
     assert video_folder_name("Movie [x]") == "Movie [x]"
     assert video_folder_name("Ends with dot. ") == "Ends with dot"
     assert video_folder_name("...") == "video"
+
+
+def test_webpage_fallback_after_ytdlp_failure(make_cfg, monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from autosub import webvideo
+
+    cfg = make_cfg()
+    fake = FakeYDL({}, fail=yt_dlp.utils.DownloadError("ERROR: Unsupported URL: https://example.com/x"))
+    page_video = webvideo.PageVideo(
+        url="https://cdn.example.com/files/Test-Clip.mp4",
+        page_url="https://example.com/video-test-clip-2024/",
+        filename="Test-Clip.mp4",
+        title="Test Clip",
+    )
+    calls = {}
+
+    def find_video(url, *, headless=True):
+        calls["find"] = (url, headless)
+        return page_video
+
+    def download_video(video, dest_dir, *, threads=8, status=None):
+        calls["download"] = (video, Path(dest_dir), threads)
+        status("Downloading (50%): Test Clip")
+        path = Path(dest_dir) / video.filename
+        path.write_bytes(b"video" * 100)
+        return path
+
+    monkeypatch.setattr(webvideo, "find_video", find_video)
+    monkeypatch.setattr(webvideo, "download_video", download_video)
+    seen = []
+    result = Downloader(cfg, ydl_factory=fake.factory).download(
+        "https://example.com/video-test-clip-2024/", status=seen.append
+    )
+    assert result.video_path == cfg.share_dir / "Test-Clip.mp4"
+    assert result.title == "Test Clip"
+    assert calls["find"] == ("https://example.com/video-test-clip-2024/", True)
+    assert calls["download"][2] == 8
+    assert "Downloading (50%): Test Clip" in seen
+    assert list(cfg.downloading_dir.iterdir()) == []
+
+
+def test_webpage_fallback_skipped_for_youtube(make_cfg, monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from autosub import webvideo
+
+    fake = FakeYDL({}, fail=yt_dlp.utils.DownloadError("ERROR: Unsupported URL"))
+    monkeypatch.setattr(webvideo, "find_video", lambda *a, **k: pytest.fail("fallback should be skipped"))
+    with pytest.raises(DownloadFailed, match="Unsupported URL"):
+        Downloader(make_cfg(), ydl_factory=fake.factory).download("https://www.youtube.com/watch?v=abc")
+
+
+def test_webpage_fallback_disabled(make_cfg, monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from autosub import webvideo
+
+    fake = FakeYDL({}, fail=yt_dlp.utils.DownloadError("ERROR: Unsupported URL"))
+    monkeypatch.setattr(webvideo, "find_video", lambda *a, **k: pytest.fail("fallback is disabled"))
+    with pytest.raises(DownloadFailed, match="Unsupported URL"):
+        Downloader(make_cfg(download={"webpage_fallback": False}), ydl_factory=fake.factory).download(
+            "https://example.com/video"
+        )
+
+
+def test_webpage_fallback_failure_mentions_both_errors(make_cfg, monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from autosub import webvideo
+
+    fake = FakeYDL({}, fail=yt_dlp.utils.DownloadError("ERROR: Unsupported URL"))
+
+    def fail(*_args, **_kwargs):
+        raise webvideo.WebVideoError("No downloadable video URL found on the page")
+
+    monkeypatch.setattr(webvideo, "find_video", fail)
+    with pytest.raises(DownloadFailed) as info:
+        Downloader(make_cfg(), ydl_factory=fake.factory).download("https://example.com/video")
+    message = str(info.value)
+    assert "Unsupported URL" in message
+    assert "webpage fallback failed" in message
+    assert "No downloadable video" in message
+
+
+def test_webpage_fallback_respects_min_duration(make_cfg, monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from autosub import webvideo
+
+    cfg = make_cfg(download={"min_duration": 600})
+    fake = FakeYDL({}, fail=yt_dlp.utils.DownloadError("ERROR: Unsupported URL"))
+    page_video = webvideo.PageVideo(
+        url="https://cdn.example.com/files/short.mp4",
+        page_url="https://example.com/video-short",
+        filename="short.mp4",
+        title="Short",
+        duration=30,
+    )
+    monkeypatch.setattr(webvideo, "find_video", lambda *a, **k: page_video)
+    monkeypatch.setattr(webvideo, "download_video", lambda *a, **k: pytest.fail("download should not start"))
+    with pytest.raises(DownloadFailed, match="shorter than"):
+        Downloader(cfg, ydl_factory=fake.factory).download("https://example.com/video-short")
+
+
+def test_pinned_webpage_fallback_skips_ytdlp(make_cfg, monkeypatch):
+    from autosub import netresolve, webvideo
+
+    cfg = make_cfg()
+    monkeypatch.setattr(netresolve, "pinned_ip_for_url", lambda _url: "172.67.129.196")
+    fake = FakeYDL({}, fail=AssertionError("yt-dlp must not run"))
+    page_video = webvideo.PageVideo(
+        url="https://cdn.example.com/files/Pinned-Clip.mp4",
+        page_url="https://example.com/video-pinned-clip",
+        filename="Pinned-Clip.mp4",
+        title="Pinned Clip",
+    )
+    monkeypatch.setattr(webvideo, "find_video", lambda *a, **k: page_video)
+
+    def download_video(video, dest_dir, *, threads=8, status=None):
+        path = Path(dest_dir) / video.filename
+        path.write_bytes(b"video" * 100)
+        return path
+
+    monkeypatch.setattr(webvideo, "download_video", download_video)
+    result = Downloader(cfg, ydl_factory=fake.factory).download("https://example.com/video-pinned-clip")
+    assert result.video_path == cfg.share_dir / "Pinned-Clip.mp4"
+    assert FakeYDL.instances == []
+    assert list(cfg.downloading_dir.iterdir()) == []
+
+
+def test_pinned_webpage_fallback_keeps_rejection(make_cfg, monkeypatch):
+    from autosub import netresolve, webvideo
+
+    cfg = make_cfg(download={"min_duration": 600})
+    monkeypatch.setattr(netresolve, "pinned_ip_for_url", lambda _url: "172.67.129.196")
+    page_video = webvideo.PageVideo(
+        url="https://cdn.example.com/files/short.mp4",
+        page_url="https://example.com/video-short",
+        filename="short.mp4",
+        title="Short",
+        duration=30,
+    )
+    monkeypatch.setattr(webvideo, "find_video", lambda *a, **k: page_video)
+    monkeypatch.setattr(webvideo, "download_video", lambda *a, **k: pytest.fail("download should not start"))
+    with pytest.raises(DownloadRejected, match="shorter than"):
+        Downloader(cfg, ydl_factory=FakeYDL({}).factory).download("https://example.com/video-short")

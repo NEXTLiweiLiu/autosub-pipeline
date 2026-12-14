@@ -13,6 +13,10 @@ __pycache__/
 *.log
 _autosub/
 
+# Local deployment tools and shared folder
+.tools/
+Subs/
+
 # Editors / OS
 .vscode/
 .idea/

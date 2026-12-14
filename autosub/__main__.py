@@ -100,8 +100,10 @@ def selftest(cfg: Config) -> int:
         if cfg.server.token:
             print(f"[OK] {cfg.server.token_env} is set; HTTP server will listen on port {cfg.server.port}")
         else:
-            ok = False
-            print(f"[FAIL] {cfg.server.token_env} is empty in .env; the HTTP server will not start")
+            print(
+                f"[WARN] {cfg.server.token_env} is empty; HTTP server will run without authentication "
+                f"on port {cfg.server.port}"
+            )
 
     # 4. Whisper
     dll_dirs = nvidia_dll_dirs()

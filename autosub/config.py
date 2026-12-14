@@ -25,6 +25,9 @@ DEFAULTS: dict[str, Any] = {
         "min_duration": 0,
         "cookies_from_browser": None,
         "concurrent_fragments": 4,
+        "webpage_fallback": True,
+        "webpage_headless": True,
+        "webpage_threads": 8,
     },
     "whisper": {
         "model": "large-v3",
@@ -144,6 +147,9 @@ class DownloadConfig:
     min_duration: float
     cookies_from_browser: str | None
     concurrent_fragments: int
+    webpage_fallback: bool
+    webpage_headless: bool
+    webpage_threads: int
 
 
 @dataclass

@@ -8,6 +8,8 @@ nvidia-cudnn-cu12>=9,<10
 
 # Downloading (update often: pip install -U -r requirements.txt)
 yt-dlp[default,curl-cffi]
+# Fallback downloader for pages yt-dlp cannot parse
+playwright>=1.50
 
 # Translation (any OpenAI-compatible API)
 openai>=1.40

@@ -58,7 +58,48 @@ def _list_names(folder: Path, pattern: str, limit: int) -> list[str]:
     return [p.name for p in files[:limit]]
 
 
-def render_status_page(cfg, message: str = "") -> str:
+def parse_progress(status: str) -> dict:
+    current = "Idle"
+    for line in status.splitlines():
+        line = line.strip()
+        if line.startswith("Now:"):
+            current = line.split(":", 1)[1].strip() or "Idle"
+            break
+
+    def match(pattern: str):
+        return re.match(pattern, current, re.IGNORECASE)
+
+    stage, busy = "idle", False
+    if match(r"^Reading page\b"):
+        stage, busy = "reading", True
+    elif match(r"^Downloading\b"):
+        stage, busy = "downloading", True
+    elif match(r"^Transcribing\b"):
+        stage, busy = "transcribing", True
+    elif match(r"^Translating\b"):
+        stage, busy = "translating", True
+    elif match(r"^Error\b"):
+        stage = "error"
+
+    percent = None
+    hit = match(r"^(?:Transcribing|Downloading)\s*\((\d+)%\)")
+    if hit:
+        percent = max(0, min(100, int(hit.group(1))))
+    else:
+        hit = match(r"^Translating\s*\((\d+)/(\d+)\)")
+        if hit and int(hit.group(2)) > 0:
+            percent = max(0, min(100, round(int(hit.group(1)) * 100 / int(hit.group(2)))))
+
+    return {
+        "status": status,
+        "current": current,
+        "stage": stage,
+        "percent": percent,
+        "busy": busy,
+    }
+
+
+def render_status_page(cfg, message: str = "", refresh: bool = True) -> str:
     try:
         status = cfg.status_file.read_text(encoding="utf-8")
     except OSError:
@@ -73,10 +114,83 @@ def render_status_page(cfg, message: str = "") -> str:
         return "<ul>" + "".join(f"<li>{html.escape(i)}</li>" for i in items) + "</ul>"
 
     msg_html = f"<p class=msg>{html.escape(message)}</p>" if message else ""
+    refresh_html = '<meta http-equiv="refresh" content="30">' if refresh else ""
+    token_input = (
+        '<input name="token" type="password" placeholder="token" autocomplete="current-password" required>'
+        if cfg.server.token
+        else ""
+    )
+    progress = parse_progress(status)
+    if progress["percent"] is not None:
+        bar_width = f'{progress["percent"]}%'
+        bar_class = "progress-bar"
+        bar_label = f'{progress["stage"].capitalize()} {progress["percent"]}%'
+    elif progress["busy"]:
+        bar_width = "100%"
+        bar_class = "progress-bar indeterminate"
+        bar_label = progress["stage"].capitalize()
+    elif progress["stage"] == "error":
+        bar_width = "100%"
+        bar_class = "progress-bar error"
+        bar_label = progress["current"]
+    else:
+        bar_width = "0%"
+        bar_class = "progress-bar"
+        bar_label = progress["current"]
+    progress_css = """
+.progress{height:18px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin:1em 0 .4em}
+.progress-bar{height:100%;width:0;background:linear-gradient(90deg,#0a66d8,#2f9e44);transition:width .35s ease}
+.progress-bar.indeterminate{background:repeating-linear-gradient(45deg,#0a66d8,#0a66d8 10px,#4dabf7 10px,#4dabf7 20px);background-size:28px 28px;animation:progress-slide 1s linear infinite}
+.progress-bar.error{background:#e03131}
+.progress-label{font-size:.95em;margin-bottom:1em;color:#444}
+@keyframes progress-slide{from{background-position:0 0}to{background-position:28px 0}}
+"""
+    progress_js = """
+<script>
+(function () {
+  const statusEl = document.getElementById('status');
+  const bar = document.getElementById('progress-bar');
+  const label = document.getElementById('progress-label');
+  const names = {idle: 'Idle', reading: 'Reading', downloading: 'Downloading', transcribing: 'Transcribing', translating: 'Translating', error: 'Error'};
+
+  function render(data) {
+    if (typeof data.status === 'string') statusEl.textContent = data.status;
+    const stage = data.stage || 'idle';
+    const percent = data.percent;
+    bar.classList.remove('indeterminate', 'error');
+    if (typeof percent === 'number') {
+      bar.style.width = percent + '%';
+      label.textContent = (names[stage] || stage) + ' ' + percent + '%';
+    } else if (data.busy) {
+      bar.style.width = '100%';
+      bar.classList.add('indeterminate');
+      label.textContent = names[stage] || stage;
+    } else if (stage === 'error') {
+      bar.style.width = '100%';
+      bar.classList.add('error');
+      label.textContent = data.current || 'Error';
+    } else {
+      bar.style.width = '0%';
+      label.textContent = data.current || 'Idle';
+    }
+  }
+
+  async function refresh() {
+    try {
+      const resp = await fetch('/status.json', {cache: 'no-store'});
+      if (resp.ok) render(await resp.json());
+    } catch (err) {}
+  }
+
+  refresh();
+  setInterval(refresh, 1000);
+})();
+</script>
+"""
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
+{refresh_html}
 <title>autosub</title>
 <style>
 body{{font-family:-apple-system,system-ui,sans-serif;max-width:760px;margin:1.5em auto;padding:0 1em;color:#222}}
@@ -84,20 +198,24 @@ pre{{background:#f4f4f4;padding:1em;border-radius:8px;white-space:pre-wrap;word-
 input{{font-size:1em;padding:.5em;width:100%;box-sizing:border-box;margin:.3em 0}}
 button{{font-size:1em;padding:.6em 1.4em;border-radius:6px;border:0;background:#0a66d8;color:#fff}}
 .muted{{color:#888}} .msg{{background:#e8f4e8;padding:.6em;border-radius:6px}}
+{progress_css}
 </style></head><body>
 <h1>autosub</h1>
 {msg_html}
 <h2>Add a link</h2>
 <form method="post" action="/add">
 <input name="url" type="url" placeholder="https://..." required>
-<input name="token" type="password" placeholder="token" autocomplete="current-password" required>
+{token_input}
 <button type="submit">Queue</button>
 </form>
 <h2>Status</h2>
-<pre>{html.escape(status)}</pre>
+<div class="progress"><div id="progress-bar" class="{bar_class}" style="width:{bar_width}"></div></div>
+<div id="progress-label" class="progress-label">{html.escape(bar_label)}</div>
+<pre id="status">{html.escape(status)}</pre>
 <h2>Pending links</h2>{ul(pending)}
 <h2>Failed links</h2>{ul(failed)}
 <h2>Failed videos</h2>{ul(failed_videos)}
+{progress_js}
 </body></html>"""
 
 
@@ -133,9 +251,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def _check_token(self, token) -> bool:
         expected = self.server.cfg.server.token
-        if not expected or not isinstance(token, str):
+        if not expected:
+            return True
+        if not isinstance(token, str):
             return False
         return hmac.compare_digest(token.strip().encode("utf-8"), expected.encode("utf-8"))
 
@@ -155,11 +282,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.on_queued(url)
             except Exception:  # pragma: no cover
                 log.exception("on_queued callback failed")
-        self._reply(200, f"Queued: {url}", as_html)
+        if as_html:
+            self._redirect("/")
+        else:
+            self._reply(200, f"Queued: {url}", as_html)
 
     def _reply(self, code: int, text: str, as_html: bool) -> None:
         if as_html:
-            self._send(code, render_status_page(self.server.cfg, text), "text/html; charset=utf-8")
+            self._send(
+                code,
+                render_status_page(self.server.cfg, text, refresh=False),
+                "text/html; charset=utf-8",
+            )
         else:
             self._send(code, text)
 
@@ -176,10 +310,15 @@ class Handler(BaseHTTPRequestHandler):
             if "url" not in query and "token" not in query:
                 # Someone opened the Shortcut URL in a browser: explain instead of "invalid token".
                 host = self.headers.get("Host") or f"<pc-ip>:{self.server.cfg.server.port}"
+                example = (
+                    '{"url": "...", "token": "..."}'
+                    if self.server.cfg.server.token
+                    else '{"url": "..."}'
+                )
                 self._send(
                     400,
                     "This address is for the iPad Shortcut, not for a browser.\n"
-                    "The Shortcut must send a POST with JSON: {\"url\": \"...\", \"token\": \"...\"}.\n"
+                    f"The Shortcut must send a POST with JSON: {example}.\n"
                     "To use it: share a video -> \"Send to PC\".\n\n"
                     f"Status page and link form: http://{host}/\n",
                 )
@@ -193,6 +332,12 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 text = "(no status yet)"
             self._send(200, text)
+        elif parts.path == "/status.json":
+            try:
+                text = self.server.cfg.status_file.read_text(encoding="utf-8")
+            except OSError:
+                text = "(no status yet)"
+            self._send(200, json.dumps(parse_progress(text)), "application/json; charset=utf-8")
         else:
             self._send(404, "Not found")
 
@@ -219,7 +364,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(body) if body.strip() else {}
         except json.JSONDecodeError:
-            self._send(400, "Error: body must be JSON like {\"url\": \"...\", \"token\": \"...\"}")
+            token_hint = ', "token": "..."' if self.server.cfg.server.token else ""
+            self._send(400, f'Error: body must be JSON like {{"url": "..."{token_hint}}}')
             return
         if not isinstance(data, dict):
             self._send(400, "Error: JSON body must be an object")
@@ -233,11 +379,11 @@ def start_server(cfg, on_queued: Callable[[str], None] | None = None) -> Autosub
         log.info("HTTP server disabled in config")
         return None
     if not cfg.server.token:
-        log.error(
-            "HTTP server not started: %s is empty. Set it in .env to enable the iPad Shortcut.",
+        log.warning(
+            "%s is empty; HTTP server will run without authentication on port %s",
             cfg.server.token_env,
+            cfg.server.port,
         )
-        return None
     try:
         httpd = AutosubHTTPServer((cfg.server.host, int(cfg.server.port)), cfg, on_queued)
     except OSError as exc:

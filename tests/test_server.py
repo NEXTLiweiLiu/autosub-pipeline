@@ -5,7 +5,7 @@ import urllib.request
 
 import pytest
 
-from autosub.server import extract_url, start_server
+from autosub.server import extract_url, parse_progress, start_server
 
 
 @pytest.fixture
@@ -27,6 +27,21 @@ def call(url, data=None, headers=None, method=None):
             return resp.status, resp.read().decode("utf-8")
     except urllib.error.HTTPError as err:
         return err.code, err.read().decode("utf-8")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def call_no_redirect(url, data=None, headers=None):
+    opener = urllib.request.build_opener(NoRedirect)
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    try:
+        with opener.open(req, timeout=5) as resp:
+            return resp.status, resp.read().decode("utf-8"), dict(resp.headers)
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8"), dict(err.headers)
 
 
 def post_json(base, body):
@@ -83,13 +98,29 @@ def test_get_add(server):
     assert status == 401
 
 
-def test_form_post_returns_html(server):
+def test_form_post_redirects_to_status_page(server):
     cfg, base, _ = server
     data = urllib.parse.urlencode({"url": "https://youtu.be/form", "token": "secret-token"}).encode()
-    status, body = call(base + "/add", data, {"Content-Type": "application/x-www-form-urlencoded"})
-    assert status == 200
-    assert "<html" in body and "Queued: https://youtu.be/form" in body
+    status, body, headers = call_no_redirect(
+        base + "/add", data, {"Content-Type": "application/x-www-form-urlencoded"}
+    )
+    assert status == 303
+    assert headers.get("Location") == "/"
+    assert body == ""
     assert len(link_files(cfg)) == 1
+    status, body = call(base + "/")
+    assert status == 200 and "https://youtu.be/form" not in body
+
+
+def test_form_error_page_does_not_auto_refresh_add(server):
+    cfg, base, _ = server
+    data = urllib.parse.urlencode({"url": "https://youtu.be/form", "token": "wrong"}).encode()
+    status, body, _ = call_no_redirect(
+        base + "/add", data, {"Content-Type": "application/x-www-form-urlencoded"}
+    )
+    assert status == 401
+    assert 'http-equiv="refresh"' not in body
+    assert link_files(cfg) == []
 
 
 def test_status_page_escapes_content(server):
@@ -100,16 +131,72 @@ def test_status_page_escapes_content(server):
     assert status == 200
     assert "&lt;script&gt;" in body and "<script>x" not in body
     assert '<form method="post" action="/add">' in body
+    assert 'name="token"' in body
     status, body = call(base + "/status")
     assert status == 200 and body.startswith("Now:")
     status, _ = call(base + "/nope")
     assert status == 404
 
 
-def test_server_not_started_without_token(make_cfg, monkeypatch):
-    cfg = make_cfg()
+@pytest.mark.parametrize(
+    "text, stage, percent, busy",
+    [
+        ("Now: Idle", "idle", None, False),
+        ("Now: Downloading: Video", "downloading", None, True),
+        ("Now: Downloading (50%): Video", "downloading", 50, True),
+        ("Now: Transcribing (42%): video.mp4", "transcribing", 42, True),
+        ("Now: Translating (3/12): video.mp4", "translating", 25, True),
+        ("Now: Error in main loop", "error", None, False),
+    ],
+)
+def test_parse_progress(text, stage, percent, busy):
+    data = parse_progress(text)
+    assert data["status"] == text
+    assert data["stage"] == stage
+    assert data["percent"] == percent
+    assert data["busy"] is busy
+
+
+def test_status_page_has_live_progress_bar(server):
+    cfg, base, _ = server
+    cfg.share_dir.mkdir(parents=True, exist_ok=True)
+    cfg.status_file.write_text("Now: Transcribing (42%): video.mp4\n", encoding="utf-8")
+    status, body = call(base + "/")
+    assert status == 200
+    assert 'id="progress-bar"' in body
+    assert "width:42%" in body
+    assert "Transcribing 42%" in body
+    assert "/status.json" in body
+    status, body = call(base + "/status.json")
+    assert status == 200
+    data = json.loads(body)
+    assert data["stage"] == "transcribing" and data["percent"] == 42
+
+
+def test_server_without_token_accepts_tokenless_requests(make_cfg, monkeypatch):
     monkeypatch.delenv("TEST_TOKEN")
-    assert start_server(cfg) is None
+    cfg = make_cfg()
+    queued = []
+    httpd = start_server(cfg, on_queued=queued.append)
+    assert httpd is not None
+    try:
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        status, body = post_json(base, {"url": "https://youtu.be/no-token"})
+        assert status == 200 and body == "Queued: https://youtu.be/no-token"
+        assert queued == ["https://youtu.be/no-token"]
+        data = urllib.parse.urlencode({"url": "https://youtu.be/form-no-token"}).encode()
+        status, _, headers = call_no_redirect(
+            base + "/add", data, {"Content-Type": "application/x-www-form-urlencoded"}
+        )
+        assert status == 303 and headers.get("Location") == "/"
+        status, body = call(base + "/")
+        assert status == 200 and 'name="token"' not in body
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_server_disabled(make_cfg):
     assert start_server(make_cfg(server={"enabled": False})) is None
 
 

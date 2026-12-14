@@ -55,6 +55,7 @@ iPad: VLC / Infuse opens the video over SMB, subtitle loads automatically
 **下载**
 
 - 使用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)，支持 YouTube、B站、Niconico、Twitter/X 等上千个网站
+- yt-dlp 解析不了的普通网页会自动改用 Playwright 打开网页提取视频地址，再用内置 HTTP 分段下载器下载
 - 网页里有多个视频（比如正片加视频广告）时，**自动选择最长的那个**
 - 先下载到临时文件夹，完成后才移入共享文件夹，iPad 不会看到下载了一半的文件
 - 可以读取 PC 上浏览器的 cookies，用来下载需要登录才能看的视频
@@ -95,7 +96,7 @@ iPad: VLC / Infuse opens the video over SMB, subtitle loads automatically
 | 系统 | Windows 10 / 11 |
 | 显卡 | NVIDIA 显卡，显存 6GB 以上（RTX 5060 8GB 可以跑 large-v3）。没有显卡也能用 CPU 跑，但很慢 |
 | Python | 3.12（推荐） |
-| 其他 | Git、ffmpeg（安装脚本会自动安装 ffmpeg） |
+| 其他 | Git、ffmpeg、Playwright Chromium（安装脚本会自动安装） |
 | 翻译 API | DeepSeek API key（或其他 OpenAI 兼容的服务） |
 | 硬盘 | Whisper 模型约 3GB，再加上视频占用的空间 |
 
@@ -137,6 +138,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 这个脚本会：
 
 - 创建虚拟环境 `.venv` 并安装依赖
+- 安装 Playwright Chromium（网页回退下载器使用）
 - 检查 ffmpeg，没有的话用 winget 自动安装
 - 从模板生成 `config.yaml` 和 `.env`（已存在的不会覆盖）
 
@@ -156,6 +158,8 @@ AUTOSUB_TOKEN=change-me-to-a-long-random-string
 ```
 
 > `.env` 已写在 `.gitignore` 里，**不会被上传到 GitHub**。千万不要把 API key 写进 `config.yaml` 或代码里。
+
+> 不想填写 Token：把 `AUTOSUB_TOKEN=` 后面留空即可。此时网页和快捷指令只需填写或提交链接，但同一局域网内任何设备都可以提交任务，请只在可信网络中使用。
 
 ### 5. 检查 `config.yaml`
 
@@ -258,12 +262,14 @@ ipconfig
 5. 添加动作 **获取 URL 内容**：
    - URL：`http://192.168.1.23:8765/add`（换成你 PC 的 IP）
    - 展开选项，方法选 **POST**
-   - 请求体选 **JSON**，添加两个字段：
+   - 请求体选 **JSON**，添加以下字段：
 
      | 键 | 类型 | 值 |
      |---|---|---|
      | `url` | 文本 | 选择变量 **快捷指令输入** |
      | `token` | 文本 | 填写 `.env` 中 `AUTOSUB_TOKEN` 的值 |
+
+     > 如果 `.env` 中的 `AUTOSUB_TOKEN` 留空，则不需要添加 `token` 字段，只保留 `url` 字段即可。
 
 6. 添加动作 **显示通知**，内容选择变量 **URL 的内容**
 
@@ -352,6 +358,9 @@ download:
   min_duration: 0                  # reject videos shorter than N seconds (0 = off)
   cookies_from_browser: null       # "chrome" / "edge" for sites that need login
   concurrent_fragments: 4          # parallel fragment downloads (faster for long videos)
+  webpage_fallback: true           # when yt-dlp fails, try Playwright + the built-in downloader
+  webpage_headless: true           # set false if a site needs a visible browser
+  webpage_threads: 8               # parallel HTTP range threads for the webpage fallback
 
 whisper:
   model: large-v3
@@ -444,6 +453,7 @@ PC 所在的网络不方便用时（比如公寓、宿舍、酒店的公共网�
 cd $HOME\autosub-pipeline
 git pull
 .venv\Scripts\python -m pip install -U -r requirements.txt
+.venv\Scripts\python -m playwright install chromium
 ```
 
 **yt-dlp 需要经常更新。**网站改版后旧版本会失效，遇到大量下载失败时，先运行上面的命令更新一下。
@@ -491,7 +501,8 @@ powershell -ExecutionPolicy Bypass -File scripts\add_share_user.ps1 -Path "D:\Su
 - 查看 `links/failed/` 里对应文件末尾的错误信息
 - 先更新 yt-dlp（见 [更新](#更新)）
 - 需要登录的网站：在 `config.yaml` 里设置 `cookies_from_browser: "chrome"`（或 `"edge"`），并确保 PC 的这个浏览器已经登录了该网站
-- 部分网站 yt-dlp 解析不出视频地址。这时可以在 PC 上手动下载视频，放进共享文件夹，字幕依然会自动生成
+- 普通网页会先用 yt-dlp，失败后自动改用 Playwright + 内置分段下载器；如果仍然失败，可把 `webpage_headless` 改为 `false`（有些网站需要可见浏览器），并确认已运行 `.venv\Scripts\python -m playwright install chromium`
+- 仍无法解析的网站可以在 PC 上手动下载视频，放进共享文件夹，字幕依然会自动生成
 
 **下载到的是广告而不是正片**
 

@@ -88,6 +88,13 @@ if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
 if ($LASTEXITCODE -ne 0) { throw "pip install -r requirements.txt failed" }
 Write-Ok "Packages installed"
 
+# 2b. Playwright Chromium (webpage fallback) --------------------------------
+Write-Step "Checking Playwright Chromium (webpage fallback)"
+& $venvPython -m playwright install chromium
+if ($LASTEXITCODE -ne 0) {
+    Write-Warn2 "Playwright Chromium could not be installed; webpage fallback will be unavailable"
+}
+
 # 3. ffmpeg -------------------------------------------------------------------
 Write-Step "Checking ffmpeg"
 if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
