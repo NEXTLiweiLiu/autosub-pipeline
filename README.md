@@ -70,7 +70,7 @@ iPad: VLC / Infuse opens the video over SMB, subtitle loads automatically
 
 - 识别时用**词级时间戳**，每条字幕的出现和消失都对应实际说话的时间
 - 按**完整句子**切分，句子太长时才在停顿或逗号处断开。日语、韩语的语序和中文不同，这样做可以避免翻译后意思跑到错误的那一条字幕上
-- 开启 VAD（语音活动检测），跳过静音和纯音乐段，减少时间漂移和"幻听"
+- 开启 VAD（语音活动检测），跳过静音和纯音乐段，减少时间漂移和"幻听"；阈值调低到 `0.15`，较轻的对白也会保留
 - 每条字幕至少显示 0.8 秒
 
 **翻译**
@@ -368,7 +368,7 @@ whisper:
   compute_type: float16     # int8_float16 uses less VRAM
   language: null            # null = auto detect; or en / ja / ko
   beam_size: 5
-  vad: true
+  vad: true                 # lower VAD threshold keeps quiet dialogue
   batch_size: 8             # batched GPU inference, about 3x faster; 0 = off. Over 8 can overflow 8 GB VRAM and get much slower
 
 segment:
@@ -511,6 +511,10 @@ powershell -ExecutionPolicy Bypass -File scripts\add_share_user.ps1 -Path "D:\Su
 **字幕整体偏早或偏晚**
 
 在 VLC 或 Infuse 的字幕设置里调整延迟。如果经常出现，欢迎提 issue，附上视频类型和偏差的秒数。
+
+**轻声说话的地方没有字幕**
+
+项目已将 VAD 阈值降到 `0.15`，并缩短最短语音片段，轻声对白也会被识别。确认 `whisper.vad` 为 `true`，然后删除旧的原文/中文字幕重新生成。
 
 **翻译质量不好**
 
