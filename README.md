@@ -42,6 +42,8 @@ iPad: VLC / Infuse opens the video over SMB, subtitle loads automatically
 
 视频和字幕都存在 **PC 的硬盘上**。iPad 通过局域网（SMB）读取，边传边播，不占 iPad 的存储空间。
 
+> yt-dlp 无法解析普通网页时，第 1 步会自动改用内置的**网页备用下载器**。
+
 ---
 
 ## 功能
@@ -54,11 +56,23 @@ iPad: VLC / Infuse opens the video over SMB, subtitle loads automatically
 
 **下载**
 
-- 使用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)，支持 YouTube、B站、Niconico、Twitter/X 等上千个网站
-- yt-dlp 解析不了的普通网页会自动改用 Playwright 打开网页提取视频地址，再用内置 HTTP 分段下载器下载
-- 网页里有多个视频（比如正片加视频广告）时，**自动选择最长的那个**
+- 优先使用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)，支持 YouTube、B站、Niconico、Twitter/X 等上千个网站
+- yt-dlp 解析不了的普通网页会自动改用内置的**网页备用下载器**，详细说明见下方
+- 网页里有多个视频（比如正片加视频广告）时，yt-dlp 选择最长条目；网页备用下载器会根据页面关键词、`<video>` 来源和广告域名筛选正片
 - 先下载到临时文件夹，完成后才移入共享文件夹，iPad 不会看到下载了一半的文件
-- 可以读取 PC 上浏览器的 cookies，用来下载需要登录才能看的视频
+- 可以读取 PC 上浏览器的 cookies，用来下载需要登录才能看的视频（`cookies_from_browser`，仅 yt-dlp 使用）
+
+**网页备用下载器（内置）**
+
+当 yt-dlp 无法解析普通网页，或检测到系统 DNS 返回不可用地址时，程序会自动启用这套备用下载方式（默认开启，`download.webpage_fallback: true`）：
+
+1. 用 Playwright Chromium 打开网页，静音触发播放器加载，从 `<video>` / `<source>`、网络请求和 HTML 中收集直接视频地址
+2. 根据页面 URL 关键词、`<video>` 来源和广告域名过滤候选地址，避开广告并选出正片
+3. 用内置 HTTP 下载器下载，并自动带上页面的 Referer、User-Agent 和 Chromium 上下文中的 Cookie；服务器支持 `Range` 时使用 `webpage_threads` 并行分段下载（最多 16 线程），不支持时自动回退单线程
+4. 系统 DNS 不可用时自动通过 DoH 查找并固定可用 IP；系统配置了 HTTP 代理时也会自动使用
+5. YouTube、B站等已知站点仍只用 yt-dlp，不走网页备用下载；页面需要可见浏览器时可把 `webpage_headless` 改为 `false`
+
+> 网页备用下载器适合页面直接提供 MP4 等视频文件地址的情况。DRM、加密流媒体或依赖登录态的页面仍可能无法下载。
 
 **字幕来源**
 
@@ -360,7 +374,7 @@ download:
   concurrent_fragments: 4          # parallel fragment downloads (faster for long videos)
   webpage_fallback: true           # when yt-dlp fails, try Playwright + the built-in downloader
   webpage_headless: true           # set false if a site needs a visible browser
-  webpage_threads: 8               # parallel HTTP range threads for the webpage fallback
+  webpage_threads: 8               # parallel HTTP range threads (1-16) for the webpage fallback
 
 whisper:
   model: large-v3
@@ -400,6 +414,7 @@ server:
 - **英语视频想更快**：把 `whisper.model` 改为 `large-v3-turbo`。日韩语建议保留 `large-v3`，turbo 在这两种语言上准确度损失更明显
 - **换翻译服务**：改 `translator.base_url`、`translator.model` 和 `api_key_env`。任何 OpenAI 兼容接口都可以，包括本地的 Ollama（`http://localhost:11434/v1`）。如果服务不支持 JSON 模式，把 `json_mode` 设为 `false`
 - **翻译风格**：在 `extra_instructions` 里写视频类型，比如 `"Japanese anime"` 或 `"technical lecture, keep English terms"`
+- **网页备用下载器**：`webpage_fallback: true` 会在 yt-dlp 失败时启用；`webpage_headless: false` 会显示 Chromium 窗口，方便处理需要可见浏览器的网站；`webpage_threads` 控制并行分段数（1-16），只有服务器支持 `Range` 时才会分段加速。`cookies_from_browser` 只对 yt-dlp 生效
 
 ---
 
@@ -501,7 +516,7 @@ powershell -ExecutionPolicy Bypass -File scripts\add_share_user.ps1 -Path "D:\Su
 - 查看 `links/failed/` 里对应文件末尾的错误信息
 - 先更新 yt-dlp（见 [更新](#更新)）
 - 需要登录的网站：在 `config.yaml` 里设置 `cookies_from_browser: "chrome"`（或 `"edge"`），并确保 PC 的这个浏览器已经登录了该网站
-- 普通网页会先用 yt-dlp，失败后自动改用 Playwright + 内置分段下载器；如果仍然失败，可把 `webpage_headless` 改为 `false`（有些网站需要可见浏览器），并确认已运行 `.venv\Scripts\python -m playwright install chromium`
+- 普通网页会先用 yt-dlp，失败后自动改用 Playwright + 内置分段下载器；如果仍然失败，可把 `webpage_headless` 改为 `false`（有些网站需要可见浏览器），确认已运行 `.venv\Scripts\python -m playwright install chromium`，并检查页面是否使用了加密流媒体或需要登录
 - 仍无法解析的网站可以在 PC 上手动下载视频，放进共享文件夹，字幕依然会自动生成
 
 **下载到的是广告而不是正片**
@@ -527,6 +542,6 @@ powershell -ExecutionPolicy Bypass -File scripts\add_share_user.ps1 -Path "D:\Su
 ## 已知限制
 
 - Netflix、Disney+ 等有 DRM 加密的平台**无法下载**
-- 部分小网站的播放器是嵌入的第三方页面并做了加密混淆，yt-dlp 可能解析不出来
+- 部分小网站的播放器是嵌入的第三方页面并做了加密混淆，yt-dlp 可能解析不出来；网页备用下载器只适合页面直接提供视频文件地址的情况，无法处理 DRM、加密流或依赖登录态的页面
 - 多人同时说话、背景音乐很响时，识别准确率会下降
 - 请只下载你有权观看和保存的内容，遵守所在地的版权法律
