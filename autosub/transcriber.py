@@ -81,6 +81,16 @@ class TranscriptionResult:
 
 ProgressFn = Callable[[float], None]
 
+# Lower than faster-whisper's default 0.5 so quiet dialogue is kept.
+# Batched and single-stream transcription share the same VAD behavior.
+VAD_PARAMETERS = {
+    "threshold": 0.15,
+    "neg_threshold": 0.05,
+    "min_speech_duration_ms": 100,
+    "min_silence_duration_ms": 300,
+    "speech_pad_ms": 400,
+}
+
 
 class Transcriber:
     def __init__(self, whisper_cfg, segment_cfg, model_factory=None, batched_factory=None):
@@ -172,13 +182,16 @@ class Transcriber:
 
     def _run(self, path: Path, progress: ProgressFn | None, batched: bool = False) -> TranscriptionResult:
         model = self.load()
+        vad_filter = bool(self.cfg.vad)
         kwargs = dict(
             language=self.cfg.language or None,
             beam_size=int(self.cfg.beam_size),
-            vad_filter=bool(self.cfg.vad),
+            vad_filter=vad_filter,
             word_timestamps=True,
             condition_on_previous_text=False,
         )
+        if vad_filter:
+            kwargs["vad_parameters"] = dict(VAD_PARAMETERS)
         if batched:
             log.info("Batched transcription (batch_size=%d)", int(self.cfg.batch_size))
             segments, info = self._batched_pipeline(model).transcribe(

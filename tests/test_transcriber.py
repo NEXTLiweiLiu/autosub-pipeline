@@ -65,6 +65,9 @@ def test_transcribe_uses_words_and_options(make_cfg):
     kwargs = factory.models[0].kwargs
     assert kwargs["word_timestamps"] is True
     assert kwargs["vad_filter"] is True
+    assert kwargs["vad_parameters"]["threshold"] == 0.15
+    assert kwargs["vad_parameters"]["min_speech_duration_ms"] == 100
+    assert kwargs["vad_parameters"]["min_silence_duration_ms"] == 300
     assert kwargs["language"] == "en" and kwargs["beam_size"] == 3
     assert progress == [0.2, 0.5, 0.7]
 
@@ -187,9 +190,20 @@ def test_batched_on_gpu(make_cfg):
     result = t.transcribe("v.mp4")
     assert len(made) == 1 and made[0].calls[0][0] == 8
     assert made[0].calls[0][1]["word_timestamps"] is True and made[0].calls[0][1]["vad_filter"] is True
+    assert made[0].calls[0][1]["vad_parameters"]["threshold"] == 0.15
+    assert made[0].calls[0][1]["vad_parameters"]["neg_threshold"] == 0.05
     assert [c.text for c in result.cues] == ["Hello there.", "Bye now.", "No words"]
     t.transcribe("w.mp4")
     assert len(made) == 1  # pipeline reused for the same model
+
+
+def test_vad_disabled_omits_vad_parameters(make_cfg):
+    cfg = make_cfg(whisper={"vad": False})
+    factory = Factory()
+    Transcriber(cfg.whisper, cfg.segment, model_factory=factory).transcribe("v.mp4")
+    kwargs = factory.models[0].kwargs
+    assert kwargs["vad_filter"] is False
+    assert "vad_parameters" not in kwargs
 
 
 def test_batched_disabled_on_cpu_or_without_vad(make_cfg):
